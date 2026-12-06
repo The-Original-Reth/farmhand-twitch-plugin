@@ -69,6 +69,11 @@ def test_going_live_with_the_card_hands_every_camera_to_the_picture_raw_at_its_o
     assert all("-hwaccel" in f and "yuv4mpegpipe" in f for f in card.feeders)
     picture = card.commands[0]
     assert "image2pipe" not in picture and picture.count("rawvideo") == 2  # no JPEGs made, or unpacked
+    # each camera's queue small: the picture goes at its latest camera's pace, so the others' queues are always full
+    # (a 64-frame queue was ~4 s behind and ~88 MB of raw frames a camera)
+    queues = [picture[i + 1] for i, a in enumerate(picture) if a == "-thread_queue_size"]
+    raw_at = [i for i, a in enumerate(picture) if a == "rawvideo"]
+    assert all(picture[i - 3:i - 1] == ["-thread_queue_size", "4"] for i in raw_at) and queues.count("4") == 2
     # each pipe made for the size its camera's frames come at (going live waited for them to say), not Mainsail's shape
     sizes = [picture[i + 1] for i, a in enumerate(picture) if a == "-video_size"]
     assert sizes[0] == "1280x720"
