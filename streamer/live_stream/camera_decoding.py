@@ -1,7 +1,7 @@
 """
 Where the cameras' video is unpacked and fitted to the stream's size: on an NVIDIA card (its video decoder, NVDEC, and
-CUDA's scaler), or on the processor as before. The card is far cheaper: each camera's H.264 is unpacked and fitted on
-the card, and handed to the picture as it is (raw frames, feeders.py), so no camera is turned into JPEGs and back.
+CUDA's scaler), or on the processor. The card is far cheaper. Either way each camera is handed to the picture as raw
+frames (feeders.py), so no camera is turned into JPEGs and back.
 
 FARMHAND_STREAM_CAMERAS: "auto" (the default: the card when it works here, else the processor) or "cpu" (always the
 processor). The card is tried first with a moment's H.264 through its decoder and scaler; what that finds is remembered

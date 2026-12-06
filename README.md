@@ -180,7 +180,8 @@ cameras aren't on the card when it tried and couldn't). A camera the card can't 
 own. The compose file has the `devices:` and library lines to uncomment (`libnvidia-ptxjitcompiler.so.1` is what lets
 the cameras be fitted on the card), and the YouTube plugin's README
 (["An NVIDIA card"](https://github.com/The-Original-Reth/farmhand-youtube-plugin#an-nvidia-card)) has the driver set-up
-for a Proxmox container. `FARMHAND_STREAM_CAMERAS` (`auto` or `cpu`) says where the cameras are unpacked. Two plugins on
+for a Proxmox container. `FARMHAND_STREAM_CAMERAS` (`auto` or `cpu`) says where the cameras are unpacked; either way they
+reach the picture as raw frames, never as JPEGs. Two plugins on
 one card each compress their own picture: a GeForce card with driver 550 or later allows 8 at once (each plugin uses
 one, two for a moment while a new layout takes over), and the cameras don't count against it. The card is shared with
 anything else given it, so it isn't trusted from Go live on: whenever the picture fails, the card is tried again. One

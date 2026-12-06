@@ -49,7 +49,7 @@ WORDS = [{"camera": "2:Camera"}, {"background": "#1F3A5F", "text": "Live"}]
 
 def pictures_of(command: list[str]) -> int:
     """How many cameras a picture ffmpeg reads."""
-    return command.count("image2pipe")
+    return command.count("rawvideo")
 
 
 def test_stream_controls_layout_takes_over_and_the_plugins_own_is_kept(api, controlled, plugin):
