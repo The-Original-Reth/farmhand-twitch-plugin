@@ -2,7 +2,7 @@
 ffmpeg as the Stream plugin starts it (each camera's feeder, the picture, and the sender that holds the connection to
 Twitch), for the stream tests: `ffmpeg` (conftest) puts FakeFfmpeg in its place. Each command is remembered, says what
 it's given to say on stderr, and runs until ended; a picture one puts out a keyframe, so a hand-over to it completes; a
-feeder puts out JPEGs while its camera is up (`down`: the addresses of cameras that are off). Copied from Farmhand's
+feeder puts out raw frames (YUV4MPEG) while its camera is up (`down`: the addresses of cameras that are off). Copied from Farmhand's
 backend/tests/fake_ffmpeg.py, with the feeders added.
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ class FakeFfmpeg:
         self.down: set[str] = set()  # cameras (their addresses) that are off: their feeders end at once, with nothing
         # cameras (their addresses) an NVIDIA card can't unpack: a feeder reading one on the card ends at once, saying so
         self.gpu_trouble: set[str] = set()
-        # the size a raw camera's frames come at (its address -> (width, height)); else the size it's fitted to
+        # the size a camera's frames come at (its address -> (width, height)); else the size it's fitted to
         self.shapes: dict[str, tuple[int, int]] = {}
         # cameras (their addresses) showing less than they send: each new picture is put out this many times, as a camera
         # sending the same picture again does (others send a new picture every frame)
@@ -147,35 +147,10 @@ def jpeg(colour=(200, 40, 40), size=(64, 48)) -> bytes:
     return out.getvalue()
 
 
-_PICTURES = []  # two different frames, taken turns with, so each frame is a new picture (made once: Pillow is slow-ish)
-
-
-class _FeederOut:
-    """A feeder's stdout: a JPEG every 20 ms while its camera is up; ends (b"") once it's off or the feeder is ended.
-    Each is a new picture, or the same one `fake.repeat[url]` times over."""
-
-    def __init__(self, fake, url, ended):
-        self._fake, self._url, self._ended = fake, url, ended
-        self._n = 0
-
-    def read(self, n=-1):
-        import time
-
-        if self._ended.is_set() or self._url in self._fake.down:
-            self._ended.set()
-            return b""
-        time.sleep(0.02)
-        if not _PICTURES:
-            _PICTURES.extend([jpeg((200, 40, 40)), jpeg((40, 40, 200))])
-        picture = _PICTURES[(self._n // self._fake.repeat.get(self._url, 1)) % 2]
-        self._n += 1
-        return picture
-
-
 class _RawFeederOut:
-    """A raw feeder's stdout (the cameras unpacked on an NVIDIA card): YUV4MPEG, its first line saying `size`, then a
-    raw frame every 20 ms while its camera is up, two different ones in turn, handed over in pieces as a pipe does; ends
-    as _FeederOut's does."""
+    """A feeder's stdout: YUV4MPEG, its first line saying `size`, then a raw frame every 20 ms while its camera is up,
+    two different ones in turn (or the same one `fake.repeat[url]` times over), handed over in pieces as a pipe does;
+    ends (b"") once its camera is off or the feeder is ended."""
 
     def __init__(self, fake, url, ended, size):
         self._fake, self._url, self._ended = fake, url, ended
@@ -190,7 +165,7 @@ class _RawFeederOut:
             return b""
         if not self._left:
             time.sleep(0.02)
-            self._left = b"FRAME\n" + bytes([16 + self._n % 2]) * self._frame_bytes
+            self._left = b"FRAME\n" + bytes([16 + (self._n // self._fake.repeat.get(self._url, 1)) % 2]) * self._frame_bytes
             self._n += 1
         n = 65536 if n is None or n < 0 else min(n, 65536)
         piece, self._left = self._left[:n], self._left[n:]
@@ -202,16 +177,14 @@ class _Feeder(_Proc):
         super().__init__([], False)
         on_card = "-hwaccel" in args
         trouble = on_card and url in fake.gpu_trouble
-        if "yuv4mpegpipe" in args:
-            chain = args[args.index("-vf") + 1]
-            target = next(p for p in chain.split(",") if p.startswith(("scale_cuda=", "scale=")) and "iw" not in p)
-            w, h = (int(x) for x in target.split("=")[1].split(":")[:2])
-            size = fake.shapes.get(url, (w, h))  # (as it comes: the size it's fitted to, unless it's said otherwise)
-            self.stdout = _RawFeederOut(fake, "<trouble>" if trouble else url, self._ended, size)
-            if trouble:
-                fake.down.add("<trouble>")
-        else:
-            self.stdout = _FeederOut(fake, url, self._ended)
+        assert "yuv4mpegpipe" in args and "mjpeg" not in args  # (raw frames only: no JPEGs made)
+        chain = args[args.index("-vf") + 1]
+        target = next(p for p in chain.split(",") if p.startswith(("scale_cuda=", "scale=")) and "iw" not in p)
+        w, h = (int(x) for x in target.split("=")[1].split(":")[:2])
+        size = fake.shapes.get(url, (w, h))  # (as it comes: the size it's fitted to, unless it's said otherwise)
+        self.stdout = _RawFeederOut(fake, "<trouble>" if trouble else url, self._ended, size)
+        if trouble:
+            fake.down.add("<trouble>")
         said = ["Connection refused\n"] if url in fake.down else []
         if trouble:
             said = ["[h264 @ 0x1] Failed setup for format cuda: hwaccel initialisation returned error.\n"]

@@ -9,7 +9,7 @@ import importlib
 import pytest
 
 from streamer import farm
-from streamer.live_stream import down_square, feeders, pacing, procs
+from streamer.live_stream import camera_decoding, down_square, feeders, pacing, procs, raw_frames
 from streamer.live_stream import pump as pumps
 
 # (the module itself: the package's own `sources` is the function of that name)
@@ -56,18 +56,14 @@ def test_a_camera_never_heard_of_whose_printer_is_off_is_a_down_square(plugin, f
 # ------------------------------------------------------------------ feeders and pumps
 
 
-def test_frames_are_cut_from_what_a_feeder_puts_out():
-    a, b = jpeg((255, 0, 0)), jpeg((0, 0, 255), (32, 24))
-    buffer = bytearray(a + b + b[:10])
-    assert feeders.frames_in(buffer) == [a, b] and bytes(buffer) == b[:10]
-    assert feeders.jpeg_size(a) == (64, 48) and feeders.jpeg_size(b) == (32, 24)
+def test_a_camera_is_fitted_in_the_streams_size_at_its_own_shape():
     assert feeders.fit("4:3", 1280, 720) == (960, 720) and feeders.fit("16:9", 1280, 720) == (1280, 720)
     assert feeders.fit("16:9", 1280, 720, turned=True) == (404, 720)
 
 
 def test_the_camera_down_square_is_drawn_at_the_cameras_size():
     frame = down_square.down_frame((320, 240), "#112233", "/no/such/font.ttf", "#FFFFFF", "VT 1190")
-    assert frame[:2] == b"\xff\xd8" and feeders.jpeg_size(frame) == (320, 240)
+    assert len(frame) == raw_frames.frame_bytes((320, 240))  # (a raw frame, as the cameras' own)
     downs = down_square.DownFrames("#112233", "/no/such/font.ttf", "#FFFFFF", "VT 1190")
     assert downs.at((64, 48)) is downs.at((64, 48))
 
@@ -84,7 +80,7 @@ def test_a_feeder_keeps_the_latest_frame_and_says_when_its_camera_is_down(ffmpeg
         assert f.guess == (540, 720)  # (4:3, turned on its side)
         ffmpeg.down.add(url)
         assert wait_until(lambda: f.state()["state"] == "down")
-        assert f.latest()[0] is None and f.latest()[1] == (64, 48)  # (its size, for its "Camera down" square)
+        assert f.latest()[0] is None and f.latest()[1] == f.box  # (its size, for its "Camera down" square)
         tries = len(ffmpeg.feeders)
         assert wait_until(lambda: len(ffmpeg.feeders) > tries + 1)  # started again, and again
         ffmpeg.down.discard(url)
@@ -112,7 +108,7 @@ def test_a_camera_sending_fewer_new_pictures_than_the_stream_is_called_slow(ffmp
 
 
 def test_a_feeder_puts_out_each_picture_the_camera_sends_once():
-    args = feeders.feeder_command("ffmpeg", ["-i", "rtsp://10.0.6.33:8554/chamber"], ["hflip"], (1280, 720))
+    args = feeders.raw_feeder_command("ffmpeg", ["-i", "rtsp://10.0.6.33:8554/chamber"], ["hflip"], (1280, 720), gpu=False)
     chain = args[args.index("-vf") + 1]
     # (ffmpeg's fps filter would repeat or drop them on a 1/15 s grid; thinning by time would drop one of two that come
     # a millisecond apart, as a Pi's go2rtc camera hands them over)
@@ -121,6 +117,37 @@ def test_a_feeder_puts_out_each_picture_the_camera_sends_once():
     # (each stamped with its count: two that came at the same moment would otherwise share a stamp, and ffmpeg would
     # throw the second away)
     assert chain.endswith(",settb=1/1000,setpts=N") and args[args.index("-enc_time_base") + 1] == "1/1000"
+
+
+def test_a_camera_read_on_the_processor_is_handed_over_as_raw_frames_never_as_jpegs(ffmpeg):
+    """FARMHAND_STREAM_CAMERAS=cpu: the camera unpacked, turned and fitted on the processor, and put out as raw frames
+    (YUV4MPEG) for the picture's raw pipe, as the card's are: nothing made into JPEGs, nor unpacked from them again."""
+    url = "rtsp://10.0.6.33:8554/chamber"
+    f = feeders.Feeder("ffmpeg", "4:Chamber", ["-rtsp_transport", "tcp", "-i", url], ["hflip"], (1280, 720), ffmpeg,
+                       aspect="16:9", decoding=camera_decoding.CPU)
+    args = f._command()
+    chain = args[args.index("-vf") + 1].split(",")
+    assert "-hwaccel" not in args and not any("cuda" in a or "hwdownload" in a for a in args + chain)
+    assert chain[:4] == ["hflip", "scale=1280:720:force_original_aspect_ratio=decrease", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                         "format=yuv420p"]
+    assert args[-5:] == ["-pix_fmt", "yuv420p", "-f", "yuv4mpegpipe", "pipe:1"]
+    assert "mjpeg" not in args and "image2pipe" not in args and "-q:v" not in args
+    assert not f.wants_card and not f.on_card  # (nothing to fall back from)
+    # the picture reads its pipe as raw frames of its size
+    downs = down_square.DownFrames("#000000", "/no/font.ttf", "#FFFFFF", "VT 1190")
+    pump = pumps.Pump([(f, downs)], ["/p"])
+    assert pump.sizes == [(1280, 720)]
+    assert pump.input_args(0) == raw_frames.input_args("/p", (1280, 720))
+    f.start()
+    try:  # its frames come as the card's do: one raw frame each, the size its first line said
+        assert wait_until(lambda: f.state()["state"] == "live")
+        assert "decoding" not in f.state()  # (the page's "the card couldn't" is only for a camera that tried it)
+        frame, _, size = f.next_after(None)
+        assert size == f.box == (1280, 720) and len(frame) == raw_frames.frame_bytes(size)
+        preview = f.picture()
+        assert preview[:2] == b"\xff\xd8"  # (the page's preview: a JPEG made from the raw frame)
+    finally:
+        f.stop()
 
 
 def _writes(feeder, comes, ticks):
@@ -177,11 +204,11 @@ def test_a_pump_writes_the_latest_frame_or_camera_down_steadily(ffmpeg, tmp_path
     monkeypatch.setattr(feeders, "DOWN_AFTER", 0.3)
     f = feeders.Feeder("ffmpeg", "1:Bed", [], [], (1280, 720), ffmpeg, aspect="16:9")  # no address: always down
     downs = down_square.DownFrames("#000000", "/no/font.ttf", "#FFFFFF", "VT 1190")
-    pump = pumps.Pump([(f, downs)], [str(tmp_path / "cam.mjpeg")])
-    assert feeders.jpeg_size(pump.frame_for(f, downs)[0]) == (1280, 720)
+    pump = pumps.Pump([(f, downs)], [str(tmp_path / "cam.yuv")])
+    assert len(pump.frame_for(f, downs, None, pump.sizes[0])[0]) == raw_frames.frame_bytes((1280, 720))
     pump.start()
     try:
-        assert wait_until(lambda: (tmp_path / "cam.mjpeg").stat().st_size > 3 * len(downs.at((1280, 720))))
+        assert wait_until(lambda: (tmp_path / "cam.yuv").stat().st_size > 3 * len(downs.at((1280, 720))))
     finally:
         pump.stop()
 

@@ -25,7 +25,7 @@ def test_going_live_reads_every_camera_through_its_own_feeder(api, ffmpeg, farmh
     assert wait_until(lambda: len(ffmpeg.commands) == 1 and len(ffmpeg.feeders) == 2)
     picture = ffmpeg.commands[0]
     assert "http://10.0.6.21/webcam/?action=stream" not in picture  # the picture never connects to a camera
-    assert picture.count("image2pipe") == 2 and ffmpeg.senders[0][-1] == f"rtmps://ingest.global-contribute.live-video.net:443/app/{KEY}"
+    assert picture.count("rawvideo") == 2 and "image2pipe" not in picture and ffmpeg.senders[0][-1] == f"rtmps://ingest.global-contribute.live-video.net:443/app/{KEY}"
     assert wait_until(lambda: [x["state"] for x in api.get("/api/stream").json()["status"]["camera_states"]] == ["live", "live"])
     assert store.store().get(runner.LIVE_KEY) == "1"
 
@@ -43,7 +43,9 @@ def test_going_live_with_a_camera_off_works_and_its_square_comes_back(api, ffmpe
     monkeypatch.setattr(feeders, "DOWN_AFTER", 0.3)
     monkeypatch.setattr(feeders, "RETRY_FIRST", 0.1)
     monkeypatch.setattr(feeders, "RETRY_MOST", 0.2)
+    monkeypatch.setattr(feeders, "SHAPE_WAIT", 0.3)  # (going live waits that long for a camera that's off to say its size)
     bed = "http://10.0.6.21/webcam/?action=stream"
+    ffmpeg.shapes[bed] = (960, 720)  # (back at the 4:3 Mainsail gives it: its pipe was made for that, nothing to hand over)
     ffmpeg.down.add(bed)
     grid(api, [{"camera": "1:Bed"}, {"camera": "2:Camera"}])
     assert api.post("/api/stream/start").status_code == 200
