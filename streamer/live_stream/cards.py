@@ -11,6 +11,7 @@ from typing import Callable
 from .. import stream_media
 from .constants import DEFAULT_TEXT_COLOR, FPS
 from .fonts import font_file
+from .raw_frames import PIX_FMT
 from .frame import Frame
 from .squares import SLIDE_SECONDS, _picture_box, _text_box
 from .words import filter_path
@@ -29,9 +30,14 @@ def card_square(c: int, cd: dict, frame: Frame, picture: Callable[[str], int], c
     A slideshow made ready at going live (cd["frames"]: each screen as one finished picture, slides.compose) is one
     input instead, `slideshow(frames, seconds)` its number: its pictures and its screens' more pictures are already on
     it, so only the words are drawn here.
+
+    A card is drawn once a second (its colour, its pictures read once a second), or once a picture for a slideshow made
+    ready, and only then made the stream's FPS: the copies fps makes of a finished picture share it. Made FPS first,
+    every copy would be a picture of its own once anything is drawn on it, and the slideshows are read many pictures
+    ahead (each its own seconds long): about 12,000 of them waiting for the grid, 1.4 GB, on CT 202.
     """
     tw, th = frame.tw, frame.th
-    chain = [f"{frame.plain((cd.get('background') or '#' + frame.back).lstrip('#'))}[c{c}b]"]
+    chain = [f"{frame.plain((cd.get('background') or '#' + frame.back).lstrip('#'), rate=1)}[c{c}b]"]
     shown = f"[c{c}b]"
     paths, seconds = cd.get("pictures") or [], cd.get("seconds") or SLIDE_SECONDS[2]
     period = len(paths) * seconds
@@ -39,7 +45,7 @@ def card_square(c: int, cd: dict, frame: Frame, picture: Callable[[str], int], c
 
     blanks = any(stream_media.is_blank(p) for p in paths)  # then even the first picture shows only in its turn
     if cd.get("frames") and slideshow:  # one input, a finished picture at a time, on the stream's own clock
-        chain = [f"[{slideshow(cd['frames'], seconds)}:v]setpts=PTS-STARTPTS,fps={FPS},setsar=1[c{c}f]"]
+        chain = [f"[{slideshow(cd['frames'], seconds)}:v]setpts=PTS-STARTPTS,setsar=1[c{c}f]"]
         shown, paths_drawn = f"[c{c}f]", []
     else:
         paths_drawn = paths
@@ -47,7 +53,7 @@ def card_square(c: int, cd: dict, frame: Frame, picture: Callable[[str], int], c
         if stream_media.is_blank(path):  # a blank screen: the square's colour (and its words) in its turn
             continue
         bw, bh, at = _fit(cd, path, frame)
-        chain.append(f"[{picture(path)}:v]scale={bw}:{bh}:force_original_aspect_ratio=decrease,setsar=1,fps={FPS}[c{c}i{j}]")
+        chain.append(f"[{picture(path)}:v]scale={bw}:{bh}:force_original_aspect_ratio=decrease,setsar=1[c{c}i{j}]")
         when = "" if j == 0 and not blanks else f":enable='{window(j)}'"
         chain.append(f"{shown}[c{c}i{j}]overlay={at}{when}[c{c}o{j}]")
         shown = f"[c{c}o{j}]"
@@ -69,7 +75,7 @@ def card_square(c: int, cd: dict, frame: Frame, picture: Callable[[str], int], c
     for k, (layer, when) in enumerate(steps):
         if layer["type"] == "picture":
             bw, bh, at = _box_fit(layer.get("box"), frame)
-            chain.append(f"[{picture(layer['path'])}:v]scale={bw}:{bh}:force_original_aspect_ratio=decrease,setsar=1,fps={FPS}[c{c}L{k}]")
+            chain.append(f"[{picture(layer['path'])}:v]scale={bw}:{bh}:force_original_aspect_ratio=decrease,setsar=1[c{c}L{k}]")
             chain.append(f"{shown}[c{c}L{k}]overlay={at}{when}[c{c}l{k}]")
         else:
             chain.append(f"{shown}{words(layer['words'], _text_box(layer.get('box')), when, layer)}[c{c}l{k}]")
@@ -87,6 +93,9 @@ def card_square(c: int, cd: dict, frame: Frame, picture: Callable[[str], int], c
     for j, cap in sorted(own.items()):
         last.append(words(cap["words"], _text_box(cap.get("text_box")), f":enable='{window(j)}'" if len(paths) > 1 else ""))
     last.append(frame.border)
+    # last: its copies share the finished picture. Put in the grid's own format first, or ffmpeg would turn each copy
+    # into it on the way in, every one a picture of its own again.
+    last += [f"format={PIX_FMT}", f"fps={FPS}"]
     chain.append(f"{shown}{','.join(last)}[c{c}]")
     return ";".join(chain)
 
