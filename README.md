@@ -238,3 +238,25 @@ cd page && npm run dev                                       # the page on :3638
 ```
 
 The history before the first Twitch commit is the YouTube plugin's, which this began as a copy of.
+
+### Its twin, the YouTube plugin
+
+The YouTube plugin (farmhand-youtube-plugin) is the same code with a different destination: most files differ only in
+the word "Twitch" or "YouTube". A fix to the shared engine (live_stream/, clips, mounts, backup, the page's stream
+components) belongs in both; compare the file side by side first, with the names swapped.
+
+These differences are on purpose, and stay:
+
+- What's only here: the Twitch sign-in that keeps the channel's title (twitch_title.py, twitch_routes.py), the channel name for the page's links, and the Twitch extras switches (live_stream/twitch_choices.py).
+- Where the stream goes, and its sizes (live_stream/constants.py): YouTube Live with 720p, 1080p and 2K; Twitch's
+  global ingest with 720p and 1080p.
+- When a sender ffmpeg can't be started at all, the YouTube plugin stops the stream, as if Stop were pressed, rather
+  than leave a YouTube broadcast with nothing going to it. The Twitch plugin says so and tries again every few seconds.
+- Following Farmhand's Stream control (stream_control.py, choices.py, runner.py): the YouTube plugin downloads
+  Stream control's files and sends its design together with the YouTube title, description and broadcast; the Twitch
+  plugin follows it with its own `follower`, and its title goes to Twitch through twitch_title.py. Going live and
+  Stop are kept in order by different code in each (runner.py).
+- A stalled connection to the platform is caught by different code: `Buffer.sender_stuck` and `_restart_sender` in
+  the YouTube plugin, `Buffer.stuck` and `_check_sender` in the Twitch plugin. Both give up after 30 s.
+- The stream folder's default name is "stream" in the YouTube plugin and "Twitch stream" in the Twitch plugin, so
+  the two never share pictures or music unless the operator chooses to.

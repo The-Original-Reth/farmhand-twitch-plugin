@@ -243,21 +243,7 @@ def save(db: Store, *, destination=None, chosen=None, show_status=None, stream_k
         if destination not in DESTINATIONS:
             raise ValueError("This plugin streams to Twitch only.")
         now["destination"] = destination
-    if cells is not None or cols is not None or rows is not None:
-        now["cells"] = check_cells(db, cols if cols is not None else now["cols"], rows if rows is not None else now["rows"],
-                                   cells if cells is not None else now["cells"])
-        now["cols"], now["rows"] = (cols or now["cols"]), (rows or now["rows"])
-    elif chosen is not None:
-        keys = []
-        for k in chosen:
-            if not isinstance(k, str) or not CAMERA_KEY.match(k):
-                raise ValueError(f"That isn't a camera Farmhand knows: {str(k)[:60]}")
-            if k not in keys:
-                keys.append(k)
-        if len(keys) > MAX_CAMERAS:
-            raise ValueError(f"A stream can show up to {MAX_CAMERAS} cameras at once.")
-        now["cols"], now["rows"] = auto_grid(len(keys))
-        now["cells"] = [{"camera": k} for k in keys] + [None] * (now["cols"] * now["rows"] - len(keys))
+    _set_grid(db, now, cols, rows, cells, chosen)
     for name, value in (("border_color", border_color), ("color", color), ("background", background)):
         if value is not None:
             if not isinstance(value, str) or not COLOR.match(value):
@@ -299,6 +285,36 @@ def save(db: Store, *, destination=None, chosen=None, show_status=None, stream_k
                 what = "showing the whole grid" if name == "seconds_all" else "each camera"
                 raise ValueError(f"The time for {what} has to be from {least} to {most} seconds.")
             now[name] = value
+    _set_key(db, stream_key, clear_key)
+    app_settings.put(db, SETTINGS_KEY, json.dumps({k: now[k] for k in SAVED}))
+    db.commit()
+    return settings(db)
+
+
+
+def _set_grid(db: Store, now: dict, cols, rows, cells, chosen) -> None:
+    """The grid in `now` changed, when asked: cols, rows and cells together (each falling back on what's there), or
+    `chosen`, a list of cameras, in a grid just big enough for them. ValueError says why it can't be."""
+    if cells is not None or cols is not None or rows is not None:
+        now["cells"] = check_cells(db, cols if cols is not None else now["cols"], rows if rows is not None else now["rows"],
+                                   cells if cells is not None else now["cells"])
+        now["cols"], now["rows"] = (cols or now["cols"]), (rows or now["rows"])
+    elif chosen is not None:
+        keys = []
+        for k in chosen:
+            if not isinstance(k, str) or not CAMERA_KEY.match(k):
+                raise ValueError(f"That isn't a camera Farmhand knows: {str(k)[:60]}")
+            if k not in keys:
+                keys.append(k)
+        if len(keys) > MAX_CAMERAS:
+            raise ValueError(f"A stream can show up to {MAX_CAMERAS} cameras at once.")
+        now["cols"], now["rows"] = auto_grid(len(keys))
+        now["cells"] = [{"camera": k} for k in keys] + [None] * (now["cols"] * now["rows"] - len(keys))
+
+
+def _set_key(db: Store, stream_key: str | None, clear_key: bool) -> None:
+    """The stream key forgotten (`clear_key`), or set when one is given (not blank); ValueError when it doesn't
+    look like one."""
     if clear_key:
         app_settings.put(db, STREAM_KEY_KEY, None)
     elif stream_key is not None and stream_key.strip():
@@ -306,9 +322,6 @@ def save(db: Store, *, destination=None, chosen=None, show_status=None, stream_k
         if not KEY_SHAPE.match(key):
             raise ValueError("That doesn't look like a stream key. Copy it again from Twitch (Creator Dashboard → Settings → Stream → Primary Stream key).")
         app_settings.put(db, STREAM_KEY_KEY, key)
-    app_settings.put(db, SETTINGS_KEY, json.dumps({k: now[k] for k in SAVED}))
-    db.commit()
-    return settings(db)
 
 
 def rename_slideshow(db: Store, old: str, new: str) -> int:

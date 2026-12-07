@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 
 from streamer import config, farm, store
-from streamer.live_stream import cameras, feeders, runner, stream
+from streamer.live_stream import cameras, feeders, music_live, runner, stream
 
 from .conftest import wait_until
 
@@ -119,7 +119,7 @@ def test_going_live_needs_the_twitch_stream_key(api, ffmpeg, farmhand):
 def test_the_volume_slider_is_heard_on_twitch_straight_away_without_being_saved(api, ffmpeg, farmhand, monkeypatch):
     """Moving the volume slider while live changes the music going out at once, not saved; leaving the page (or a page
     that stops saying so) puts the saved volume back."""
-    monkeypatch.setattr(runner, "TRYING_FOR", 0.3)
+    monkeypatch.setattr(music_live, "TRYING_FOR", 0.3)
     grid(api, [{"camera": "1:Bed"}, {"camera": "2:Camera"}])
     assert api.put("/api/stream", json={"music_volume": 30}).status_code == 200
     assert api.post("/api/stream/start").status_code == 200

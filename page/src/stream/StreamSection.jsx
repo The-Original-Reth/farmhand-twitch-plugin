@@ -21,14 +21,6 @@ import { SaveChoice, SavedLayoutsPanel, sameAs, shownOf } from "./SavedLayouts.j
 // name").
 const STATUS_EVERY_MS = 5000;
 const MUTE_KEY = "farmhand-twitch-music-muted"; // Mute, kept in this browser (not the YouTube plugin's: the pages share Farmhand's address)
-const mutedAtFirst = () => {
-  try {
-    return localStorage.getItem(MUTE_KEY) === "1";
-  } catch {
-    return false; // (a browser that keeps nothing: not muted)
-  }
-};
-
 // (the plugin: `aside(page)`, what the plugin adds under the live panel: the cameras live or down, Farmhand's state)
 export function StreamSection({ layouts = [], onSaveLayouts, onSlideshowRenamed, aside }) {
   const { printers } = useData();
@@ -36,60 +28,22 @@ export function StreamSection({ layouts = [], onSaveLayouts, onSlideshowRenamed,
   const active = printers.filter((p) => !p.decommissioned);
   const music = useRef(null); // the music panel's own start and stop, for the switch (MusicPanel `control`)
   const [resynced, setResynced] = useState(false); // Resync pressed since the last change: the preview keeps the server's time, changes or not
-  const [muted, setMuted] = useState(mutedAtFirst); // Mute: the music silent on this page only (the stream keeps it)
-  const mute = (on) => {
-    setMuted(on);
-    try {
-      localStorage.setItem(MUTE_KEY, on ? "1" : "0");
-    } catch {
-      // (kept for this visit only)
-    }
-  };
+  const [muted, mute] = useMuted(); // Mute: the music silent on this page only (the stream keeps it)
   const [musicWaits, setMusicWaits] = useState(false); // the browser holds the music back until the page is clicked
-  const [page, setPage] = useState(null); // what the server says: { settings, status, destinations, resolutions, fonts, media }
+  const [draft, setDraft] = useState(null); // the choices as changed here, not saved yet (null = as saved)
+  const [page, setPage, loadError] = useStreamPage((p) => setDraft((d) => d && { ...d, twitch: p.settings.twitch }));
   const enabled = page?.settings.enabled !== false; // the switch: off, nothing streams (the page works as ever)
   const { cams } = usePrinterCameras(active);
-  const [draft, setDraft] = useState(null); // the choices as changed here, not saved yet (null = as saved)
   const [busy, setBusy] = useState(null); // "save" | "start" | "stop" | "logo" while the server is asked
   const [problem, setProblem] = useState(null); // what the server last refused, and why
   const [choosing, setChoosing] = useState(false); // Save asking: a new layout, or over one there is
   const [fromLayout, setFromLayout] = useState(null); // the saved layout last used or saved here: Save suggests overwriting it
-  const [loadError, setLoadError] = useState(null);
 
   const draftOrSaved = draft || page?.settings;
   const inGrid = (draftOrSaved?.cells || []).filter((x) => x?.camera).map((x) => x.camera);
   // the prints of the printers whose cameras have their name and print written on them
   const worded = (draftOrSaved?.cells || []).filter((x) => x?.camera && wordsShown(x, draftOrSaved.showStatus)).map((x) => x.camera);
   const progress = usePrintProgress([...new Set(worded.map(printerOf))], { keepErrors: true });
-
-  useEffect(() => {
-    let live = true;
-    const ask = (first) =>
-      (first === true || !document.hidden) &&
-      getStream()
-        .then((p) => live && (setPage(p), setLoadError(null)))
-        .catch((e) => live && setLoadError(errorText(e)));
-    ask(true);
-    const timer = setInterval(ask, STATUS_EVERY_MS);
-    // the Twitch settings window saved: shown straight away (squares and the rest changed here and not saved stay so)
-    let heard = null;
-    try {
-      heard = new BroadcastChannel(STREAM_CHANNEL);
-      heard.onmessage = () =>
-        getStream().then((p) => {
-          if (!live) return;
-          setPage(p);
-          setDraft((d) => d && { ...d, twitch: p.settings.twitch });
-        }).catch(() => {});
-    } catch {
-      // (an old browser: the next look catches up)
-    }
-    return () => {
-      live = false;
-      clearInterval(timer);
-      heard?.close();
-    };
-  }, []);
 
   if (!page) {
     return <div style={uiText(13, loadError ? c.danger : c.textFaint)}>{loadError ? `Couldn't load the stream: ${loadError}` : "Loading…"}</div>;
@@ -140,15 +94,7 @@ export function StreamSection({ layouts = [], onSaveLayouts, onSlideshowRenamed,
     onSlideshowRenamed?.(old, name);
     return p;
   };
-  // everything on the page that's saved with Save (a blank number box is sent as it is, for the server to say why not)
-  const sendAll = () =>
-    saveStream({
-      destination: shown.destination, cols: shown.cols, rows: shown.rows, cells: shown.cells, showStatus: shown.showStatus, layout: shown.layout,
-      resolution: shown.resolution, secondsAll: shown.secondsAll === "" ? -1 : shown.secondsAll, secondsEach: shown.secondsEach === "" ? -1 : shown.secondsEach,
-      borderColor: shown.borderColor, background: shown.background, font: shown.font, color: shown.color,
-      music: shown.music, musicVolume: shown.musicVolume, musicShuffle: shown.musicShuffle, delay: shown.delay === "" ? -1 : shown.delay,
-      holding: shown.holding,
-    });
+  const sendAll = () => saveStream(everythingSaved(shown));
   // Save everything on the page: once saved, nothing here is still to be saved. The page as the server answered, or null.
   const saveAll = async () => {
     const p = await ask("save", sendAll);
@@ -302,4 +248,74 @@ export function StreamSection({ layouts = [], onSaveLayouts, onSlideshowRenamed,
     </div>
     </div>
   );
+}
+
+const mutedAtFirst = () => {
+  try {
+    return localStorage.getItem(MUTE_KEY) === "1";
+  } catch {
+    return false; // (a browser that keeps nothing: not muted)
+  }
+};
+
+// Mute, kept in this browser: [muted, mute(on)].
+function useMuted() {
+  const [muted, setMuted] = useState(mutedAtFirst);
+  const mute = (on) => {
+    setMuted(on);
+    try {
+      localStorage.setItem(MUTE_KEY, on ? "1" : "0");
+    } catch {
+      // (kept for this visit only)
+    }
+  };
+  return [muted, mute];
+}
+
+// The page as the server last told it, looked at every few seconds (while the page is on screen), and straight away when
+// the settings window saves (`onHeard(page)` then). [page, setPage, loadError]; page is what the server says:
+// { settings, status, destinations, resolutions, fonts, media }
+function useStreamPage(onHeard) {
+  const [page, setPage] = useState(null);
+  const [loadError, setLoadError] = useState(null);
+  useEffect(() => {
+    let live = true;
+    const ask = (first) =>
+      (first === true || !document.hidden) &&
+      getStream()
+        .then((p) => live && (setPage(p), setLoadError(null)))
+        .catch((e) => live && setLoadError(errorText(e)));
+    ask(true);
+    const timer = setInterval(ask, STATUS_EVERY_MS);
+    // the Twitch settings window saved: shown straight away (squares and the rest changed here and not saved stay so)
+    let heard = null;
+    try {
+      heard = new BroadcastChannel(STREAM_CHANNEL);
+      heard.onmessage = () =>
+        getStream().then((p) => {
+          if (!live) return;
+          setPage(p);
+          onHeard(p);
+        }).catch(() => {});
+    } catch {
+      // (an old browser: the next look catches up)
+    }
+    return () => {
+      live = false;
+      clearInterval(timer);
+      heard?.close();
+    };
+  }, []);
+  return [page, setPage, loadError];
+}
+
+// Everything on the page that's saved with Save (a blank number box is sent as it is, for the server to say why not).
+function everythingSaved(shown) {
+  return {
+    destination: shown.destination, cols: shown.cols, rows: shown.rows, cells: shown.cells, showStatus: shown.showStatus, layout: shown.layout,
+    resolution: shown.resolution, secondsAll: shown.secondsAll === "" ? -1 : shown.secondsAll, secondsEach: shown.secondsEach === "" ? -1 : shown.secondsEach,
+    borderColor: shown.borderColor, background: shown.background, font: shown.font, color: shown.color,
+    music: shown.music, musicVolume: shown.musicVolume, musicShuffle: shown.musicShuffle, delay: shown.delay === "" ? -1 : shown.delay,
+    holding: shown.holding,
+  };
 }
