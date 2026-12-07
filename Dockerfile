@@ -32,6 +32,11 @@ ENV PORT=8080 \
     STREAM_DATA=/data \
     STREAM_FOLDER=/media \
     PYTHONUNBUFFERED=1
+# The C library's memory pools ("arenas") kept to a few. By default it allows 8 per processor it sees (the host's, not
+# the container's share), and the picture ffmpeg's 100-odd threads each take one: with raw camera frames (1.38 MB each,
+# made in one thread and let go in another) every pool keeps what it once held, and the picture grew past 1.6 GB in half
+# an hour on CT 202 (71 pools). A few pools are plenty for its handful of busy threads.
+ENV MALLOC_ARENA_MAX=4
 # Its settings, Twitch stream key and layouts: a volume of its own, so they outlive the container
 VOLUME /data
 EXPOSE 8080
