@@ -36,7 +36,6 @@ def card_square(c: int, cd: dict, frame: Frame, picture: Callable[[str], int], c
     every copy would be a picture of its own once anything is drawn on it, and the slideshows are read many pictures
     ahead (each its own seconds long): about 12,000 of them waiting for the grid, 1.4 GB, on CT 202.
     """
-    tw, th = frame.tw, frame.th
     chain = [f"{frame.plain((cd.get('background') or '#' + frame.back).lstrip('#'), rate=1)}[c{c}b]"]
     shown = f"[c{c}b]"
     paths, seconds = cd.get("pictures") or [], cd.get("seconds") or SLIDE_SECONDS[2]
@@ -59,14 +58,7 @@ def card_square(c: int, cd: dict, frame: Frame, picture: Callable[[str], int], c
         shown = f"[c{c}o{j}]"
 
     def words(file: str, tb: dict, enable: str = "", style: dict | None = None) -> str:
-        """drawtext for words in `file`, centred on tb's spot, each line centred as the page shows it; `style`: a piece of text's own {font, color, band} (None:
-        the card's words', each falling back on the stream's)."""
-        own = style if style is not None else {"font": cd.get("font"), "color": cd.get("color"), "band": cd.get("band")}
-        big = round(tb["size"] * th)
-        band = f":box=1:boxcolor=black@0.5:boxborderw={max(frame.px(4), big // 5)}" if own.get("band") else ""
-        return (f"drawtext=fontfile={filter_path(font_file(own.get('font') or font))}:textfile={filter_path(file)}:reload=1:expansion=none"
-                f":fontsize={max(frame.px(10), big)}:fontcolor=0x{(own.get('color') or color or DEFAULT_TEXT_COLOR).lstrip('#')}:line_spacing={big // 4}"
-                f":text_align=C:x={round(tb['x'] * tw)}-text_w/2:y={round(tb['y'] * th)}-text_h/2{band}{enable}")
+        return _words(cd, frame, file, tb, enable, style, font, color)
 
     # its more pictures and pieces of text, in their order: the card's own, then each slideshow screen's in its turn
     steps = [(layer, "") for layer in cd.get("layers") or []]
@@ -81,23 +73,41 @@ def card_square(c: int, cd: dict, frame: Frame, picture: Callable[[str], int], c
             chain.append(f"{shown}{words(layer['words'], _text_box(layer.get('box')), when, layer)}[c{c}l{k}]")
         shown = f"[c{c}l{k}]"
 
-    last = []
-    own = cd.get("picture_words") or {}  # a slideshow's pictures' own words, by their place in it
-    if cd.get("words"):
-        tb = _text_box(cd.get("text_box"), cd.get("size"), cd.get("position"))
-        rest = [j for j in range(len(paths)) if j not in own]
-        if not own:
-            last.append(words(cd["words"], tb))
-        elif rest:  # the card's words over the pictures without words of their own
-            last.append(words(cd["words"], tb, f":enable='{'+'.join(window(j) for j in rest)}'"))
-    for j, cap in sorted(own.items()):
-        last.append(words(cap["words"], _text_box(cap.get("text_box")), f":enable='{window(j)}'" if len(paths) > 1 else ""))
-    last.append(frame.border)
+    last = [*_card_words(cd, len(paths), window, words), frame.border]
     # last: its copies share the finished picture. Put in the grid's own format first, or ffmpeg would turn each copy
     # into it on the way in, every one a picture of its own again.
     last += [f"format={PIX_FMT}", f"fps={FPS}"]
     chain.append(f"{shown}{','.join(last)}[c{c}]")
     return ";".join(chain)
+
+
+def _words(cd: dict, frame: Frame, file: str, tb: dict, enable: str, style: dict | None, font: str | None,
+           color: str | None) -> str:
+    """drawtext for words in `file`, centred on tb's spot, each line centred as the page shows it; `style`: a piece of
+    text's own {font, color, band} (None: the card's words', each falling back on the stream's `font` and `color`)."""
+    own = style if style is not None else {"font": cd.get("font"), "color": cd.get("color"), "band": cd.get("band")}
+    big = round(tb["size"] * frame.th)
+    band = f":box=1:boxcolor=black@0.5:boxborderw={max(frame.px(4), big // 5)}" if own.get("band") else ""
+    return (f"drawtext=fontfile={filter_path(font_file(own.get('font') or font))}:textfile={filter_path(file)}:reload=1:expansion=none"
+            f":fontsize={max(frame.px(10), big)}:fontcolor=0x{(own.get('color') or color or DEFAULT_TEXT_COLOR).lstrip('#')}:line_spacing={big // 4}"
+            f":text_align=C:x={round(tb['x'] * frame.tw)}-text_w/2:y={round(tb['y'] * frame.th)}-text_h/2{band}{enable}")
+
+
+def _card_words(cd: dict, pictures: int, window: Callable[[int], str], words: Callable[..., str]) -> list[str]:
+    """The card's words over it all (over the slideshow's pictures without words of their own, when some have), then
+    each slideshow picture's own words in its seconds. `pictures`: how many the slideshow has."""
+    out = []
+    own = cd.get("picture_words") or {}  # a slideshow's pictures' own words, by their place in it
+    if cd.get("words"):
+        tb = _text_box(cd.get("text_box"), cd.get("size"), cd.get("position"))
+        rest = [j for j in range(pictures) if j not in own]
+        if not own:
+            out.append(words(cd["words"], tb))
+        elif rest:  # the card's words over the pictures without words of their own
+            out.append(words(cd["words"], tb, f":enable='{'+'.join(window(j) for j in rest)}'"))
+    for j, cap in sorted(own.items()):
+        out.append(words(cap["words"], _text_box(cap.get("text_box")), f":enable='{window(j)}'" if pictures > 1 else ""))
+    return out
 
 
 def _windows(period: int, seconds: int, clock: float) -> Callable[[int], str]:

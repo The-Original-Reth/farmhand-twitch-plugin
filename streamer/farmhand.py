@@ -28,15 +28,15 @@ class FarmhandError(Exception):
     Farmhand couldn't be asked, or said no. `message` is for the operator; `kind` is for the code:
     "setup" (an environment variable is missing), "refused" (401), "forbidden" (403), "busy" (429),
     "down" (no answer), "gone" (410: handed over already) or "error" (anything else). `retry_after` is how many seconds to wait, when Farmhand said.
-    `short` is the same in fewer words (for /health, which Farmhand's Plugins page shows in a line or two).
+    `short` is the same in fewer words (for /health, which Farmhand's Plugins page shows in a line or two). `status`:
+    the HTTP status Farmhand answered (None when it didn't answer).
     """
 
     def __init__(self, message: str, kind: str, retry_after: float | None = None, short: str | None = None,
                  status: int | None = None):
         super().__init__(message)
-        self.message, self.kind, self.retry_after = message, kind, retry_after
+        self.message, self.kind, self.retry_after, self.status = message, kind, retry_after, status
         self.short = short or message
-        self.status = status  # Farmhand's answer's HTTP status, when it answered
 
 
 class Farmhand:
@@ -154,6 +154,12 @@ class Farmhand:
 
 def _refusal(e: urllib.error.HTTPError) -> FarmhandError:
     """Farmhand's "no" (401, 403, 429...), in words for the operator."""
+    error = _refused(e)
+    error.status = e.code
+    return error
+
+
+def _refused(e: urllib.error.HTTPError) -> FarmhandError:
     detail = _detail(e)
     if e.code == 401:
         words = (
@@ -162,7 +168,7 @@ def _refusal(e: urllib.error.HTTPError) -> FarmhandError:
         )
         return FarmhandError(f"{words} (Farmhand said: {detail})", "refused", short=words)
     if e.code == 403:
-        return FarmhandError(f"Farmhand won't let this plugin read that. {detail}", "forbidden", status=403)
+        return FarmhandError(f"Farmhand won't let this plugin read that. {detail}", "forbidden")
     if e.code == 429:
         try:
             wait = float(e.headers.get("Retry-After", "5"))
@@ -173,7 +179,7 @@ def _refusal(e: urllib.error.HTTPError) -> FarmhandError:
         return FarmhandError(detail, "gone")
     if e.code in (502, 503, 504):
         return FarmhandError(f"Farmhand isn't ready (it answered {e.code}); it may be starting up.", "down")
-    return FarmhandError(f"Farmhand answered {e.code}: {detail}", "error", status=e.code)
+    return FarmhandError(f"Farmhand answered {e.code}: {detail}", "error")
 
 
 def _detail(e: urllib.error.HTTPError) -> str:

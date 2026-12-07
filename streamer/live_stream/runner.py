@@ -20,10 +20,12 @@ from datetime import datetime, timezone
 
 from ..store import Store, store
 from .. import app_settings, config, farm, stream_media
-from . import clips, feeders, holding, layout_picture, music, procs
+from . import clips, feeders, layout_picture, music, procs
 from .cameras import CamerasMixin
 from .pictures import PicturesMixin
 from .self_check import SelfCheckMixin
+from .delay import DelayMixin
+from .music_live import MusicMixin
 from .sending import SendingMixin
 from .constants import DEFAULT_RESOLUTION, DESTINATIONS, KEPT_LINES, RESOLUTIONS, STREAM_KEY_KEY
 from .choices import chosen as settings  # (what the stream sends: Stream control's design while it's followed)
@@ -36,10 +38,9 @@ from .picture import sender_command
 
 LIVE_KEY = "live_wanted"  # in the plugin's store while the stream is meant to be live: it goes live again after a restart
 RESUME_EVERY = 30  # seconds between tries at going live again after a restart, while it can't yet
-TRYING_FOR = 20  # seconds a volume tried on the page (try_volume) lasts without the page saying it again
 
 
-class Stream(CamerasMixin, PicturesMixin, SendingMixin, SelfCheckMixin):
+class Stream(CamerasMixin, PicturesMixin, SendingMixin, SelfCheckMixin, MusicMixin, DelayMixin):
     """The one live stream: started with go_live (which, while live, hands over to the new layout), ended with stop.
     Its threads keep the sender and the picture ffmpeg running and the words on the video current, while it's meant
     to be live."""
@@ -130,52 +131,6 @@ class Stream(CamerasMixin, PicturesMixin, SendingMixin, SelfCheckMixin):
                 "self_check": dict(self._healed) if wanted and self._healed else None,
             }
 
-    def music_settings(self, chosen: dict) -> None:
-        """The music's choices changed while live: the music follows straight away, no new ffmpeg. (A volume being tried
-        on the page gives way to the one saved.)"""
-        with self._lock:
-            player = self._player
-            self._trying = None
-        if player:
-            player.settings(on=chosen["music"], shuffle=chosen["music_shuffle"], volume=chosen["music_volume"])
-
-    def try_volume(self, volume: int | None) -> None:
-        """The volume slider moved on the page, not saved: the music going out follows it straight away. None: back to
-        the saved volume (the page is left, or its change undone). The page says it again every few seconds while it
-        stays; a tried volume not said again for TRYING_FOR seconds (the page closed without a word) goes back to the
-        saved one by itself. Nothing is saved either way."""
-        with self._lock:
-            player = self._player
-            self._trying = None if volume is None else (max(0, min(100, int(volume))), time.monotonic() + TRYING_FOR)
-            trying = self._trying
-        if not player:
-            return
-        if trying is None:
-            _saved_volume(player)
-            return
-        player.settings(on=player.on, shuffle=player.shuffle, volume=trying[0])
-        threading.Timer(TRYING_FOR + 0.5, self._tried_long_enough).start()
-
-    def _tried_long_enough(self) -> None:
-        """A tried volume the page stopped saying goes back to the saved one."""
-        with self._lock:
-            if self._trying is None or time.monotonic() < self._trying[1]:
-                return
-            self._trying = None
-            player = self._player
-        if player:
-            _saved_volume(player)
-
-    def music_control(self, action: str) -> None:
-        """"play", "pause", "next" or "back" on the music going out. ValueError when there's none to control."""
-        with self._lock:
-            player = self._player if self._wanted.is_set() else None
-        if player is None:
-            raise ValueError("The stream isn't live: the music plays on the stream once it is.")
-        if not player.on:
-            raise ValueError("The music is off: tick Play music on the stream, and Save.")
-        getattr(player, action)()
-
     def go_live(self, db: Store, session_factory, resumed: bool = False) -> dict:
         """Go live with what's chosen now; while live already (to the same place), hand over to it with no break in what
         Twitch gets. `resumed`: going live again after the plugin's own restart (the holding screen goes out while the
@@ -215,7 +170,13 @@ class Stream(CamerasMixin, PicturesMixin, SendingMixin, SelfCheckMixin):
             db.put(LIVE_KEY, "1")  # (gone live: again by itself after a restart, until Stop)
             db.commit()
 
-        # each camera's feeder: the ones already reading it carry on (a new layout never connects to a camera again)
+        cams, enc, (folder, files, make) = self._put_together(gen, db, chosen, ffmpeg, url, srcs)
+        return self._start_layout(gen, cams, enc, srcs, note, handover, folder, files, make)
+
+    def _put_together(self, gen: int, db: Store, chosen: dict, ffmpeg: str, url: str, srcs: list) -> tuple:
+        """The layout's picture put together, not started: each camera's feeder (the ones already reading it carry on: a
+        new layout never connects to a camera again), how the cameras are unpacked and the picture compressed, and its
+        folder, words files and command maker (layout_picture.prepare). (cams, encoder, (folder, files, make))."""
         with self._lock:
             resolution, cache = self._resolution, self._cache  # (this time live's, whatever is saved now)
         size = RESOLUTIONS.get(resolution or DEFAULT_RESOLUTION, RESOLUTIONS[DEFAULT_RESOLUTION])[:2]
@@ -224,9 +185,13 @@ class Stream(CamerasMixin, PicturesMixin, SendingMixin, SelfCheckMixin):
         feeders.wait_for_shapes(fed, feeders.SHAPE_WAIT)  # (raw cameras: their pipes made for the size they come at)
         enc = encoder(ffmpeg)
         # (each picture is compressed the way the stream is then: the card may be left for the processor, or back)
-        folder, files, make = layout_picture.prepare(db, chosen, ffmpeg, url, srcs, fed, lambda: self._encoder or enc,
-                                                     resolution, cache)
+        return cams, enc, layout_picture.prepare(db, chosen, ffmpeg, url, srcs, fed, lambda: self._encoder or enc,
+                                                 resolution, cache)
 
+    def _start_layout(self, gen: int, cams, enc: str, srcs: list, note, handover: bool, folder: str, files, make) -> dict:
+        """The layout put together (_put_together) started as this time live's picture: handed over to from the one
+        going out, or started straight away; its words kept current. Nothing of it is started when Stop was pressed
+        while it was put together. The stream's status."""
         with self._lock:
             stopped = not self._current(gen)
             if not stopped:
@@ -305,78 +270,6 @@ class Stream(CamerasMixin, PicturesMixin, SendingMixin, SelfCheckMixin):
         threading.Thread(target=self._keep_sending, args=(gen, sender_command(ffmpeg, url), buffer), name="stream-sender", daemon=True).start()
         threading.Thread(target=self._watch_flow, args=(gen, self._relay), name="stream-self-check", daemon=True).start()
 
-    def _hold(self, db: Store, chosen: dict, ffmpeg: str, buffer: Buffer, player) -> None:
-        """After the plugin's own restart: the holding screen to Twitch straight away, while the delay fills again
-        behind it (holding.py). Best tried: without it the stream still goes live, as from Go live."""
-        proc = self._holding(db, chosen, ffmpeg, player)
-        if proc is not None:
-            buffer.fill_from(proc)
-
-    def _holding(self, db: Store, chosen: dict, ffmpeg: str, player):
-        """The holding screen's ffmpeg started, with the music fed to it (None when it couldn't be)."""
-        with self._lock:
-            folder = self._cache
-        proc = holding.start(db, chosen, ffmpeg, folder)
-        if proc is None:
-            return None
-        threading.Thread(target=self._listen, args=(proc,), name="stream-holding-listen", daemon=True).start()
-        if player:
-            player.attach(proc.stdin)
-        return proc
-
-    def _holding_now(self, player, resolution: str | None):
-        """The holding screen started while live (the self-check's top-up and refill), at this time live's size, as
-        the picture's: its ffmpeg, or None when it couldn't be."""
-        ffmpeg = procs.ffmpeg_path()
-        if not ffmpeg:
-            return None
-        db = store()
-        chosen = settings(db)
-        chosen["resolution"] = resolution or chosen["resolution"]
-        return self._holding(db, chosen, ffmpeg, player)
-
-    def _top_up(self, gen: int) -> float | None:
-        """A short stall left the delay partly used (self_check: TOP_UP_SHORT seconds or more missing, for TOP_UP_AFTER):
-        the holding screen goes to Twitch for about the seconds missing while they're collected again behind it. The
-        seconds that were missing, or None (nothing changed: not short enough, filling already, or the holding screen
-        couldn't be shown)."""
-        from .self_check import TOP_UP_SHORT
-
-        with self._lock:
-            if not self._current(gen):
-                return None
-            buffer, player, resolution = self._buffer, self._player, self._resolution
-        if buffer is None or buffer.delay <= 0 or buffer.filling():
-            return None
-        missing = buffer.delay - buffer.held()
-        if missing < TOP_UP_SHORT:
-            return None
-        proc = self._holding_now(player, resolution)
-        return missing if proc is not None and buffer.top_up(proc) else None
-
-    def _delay_short(self, gen: int) -> float | None:
-        """How many seconds short of its delay the stream is now (0: all held), or None while there's nothing to look
-        at (no delay, or it's filling)."""
-        with self._lock:
-            buffer = self._buffer if self._current(gen) else None
-        if buffer is None or buffer.delay <= 0 or buffer.filling():
-            return None
-        return max(0.0, buffer.delay - buffer.held())
-
-    def _refill(self, gen: int) -> bool:
-        """The self-check started the picture again after a stall that used the delay up (less than half of it held):
-        the holding screen goes to Twitch while the delay is collected afresh behind it, so the next hiccup is hidden
-        again. True when it is; False (nothing changed) when the delay wasn't used up, or the holding screen couldn't
-        be shown."""
-        with self._lock:
-            if not self._current(gen):
-                return False
-            buffer, player, resolution = self._buffer, self._player, self._resolution
-        if buffer is None or buffer.delay <= 0 or buffer.filling() or buffer.held() >= buffer.delay / 2:
-            return False
-        proc = self._holding_now(player, resolution)
-        return proc is not None and buffer.refill(proc)
-
     def stop(self, forget: bool = True) -> dict:
         """Stop the stream. `forget`: Stop pressed (it won't go live again after a restart); False when the plugin is
         only shutting down, or going live afresh."""
@@ -443,11 +336,6 @@ class Stream(CamerasMixin, PicturesMixin, SendingMixin, SelfCheckMixin):
         while self._current(gen, picture) and (left := end - time.monotonic()) > 0:
             time.sleep(min(0.5, left))
         return self._current(gen, picture)
-
-
-def _saved_volume(player) -> None:
-    """The music back at the volume saved (a volume tried on the page let go)."""
-    player.settings(on=player.on, shuffle=player.shuffle, volume=settings(store())["music_volume"])
 
 
 stream = Stream()

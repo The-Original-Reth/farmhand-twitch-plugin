@@ -64,62 +64,13 @@ export function StreamPreview({ shown, change, squares, showStatus, live, liveRe
     setDragging(null);
     setOver(null);
   };
-  const what = (i) => {
-    const sq = squares[i];
-    if (sq?.type === "camera") return sq.label;
-    if (sq?.type === "card") {
-      const cd = sq.cell;
-      const what = cd.slideshow ? `Slideshow “${cd.slideshow}”` : cd.image ? `Picture “${cd.image}”` : "Colour";
-      return cd.text?.trim() ? `${what} with text` : what;
-    }
-    return "Empty";
-  };
-
   return (
     <div data-testid="stream-preview">
       <StreamFonts fonts={fonts} />
-      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 8, flexWrap: "wrap" }}>
-        <div style={uiText(14, c.heading, { fontWeight: 600 })}>Preview</div>
-        {/* whether it shows what the server does (or will, going live): only with nothing changed and not saved */}
-        <span
-          data-testid="stream-in-step"
-          title={still ? "The stream is off: slideshows and taking turns hold still until it's turned on" : resynced ? "Back on the server's time of day; what's changed here isn't saved yet, so the stream doesn't show it" : clock !== null ? "Slideshows and taking turns keep the server's time of day, as the stream does" : "Changes not saved yet: the preview plays them on its own time. Resync puts it back on the server's time; Save makes the stream match"}
-          style={uiText(11, still ? c.textMuted : clock !== null ? c.green : c.amber, { border: `1px solid ${still ? c.border : clock !== null ? c.green : c.amber}`, borderRadius: 3, padding: "1px 6px", whiteSpace: "nowrap" })}
-        >
-          {still ? "Stream off: held still" : clock === null ? "Not in step: resync or save to match the server" : resynced ? "In step with the server (changes not saved)" : serverClock.live ? "In step with the stream" : "In step with the server"}
-        </span>
-        {!still && clock === null && onResync && (
-          <button
-            type="button" data-testid="stream-resync" onClick={onResync} disabled={!!busy} style={headerButton()}
-            title="Read the server again (the stream folder too) and put the slideshows and taking turns back on its time, keeping what's changed here"
-          >
-            {busy === "resync" ? "Resyncing…" : "Resync"}
-          </button>
-        )}
-        {live && (
-          <span style={{ ...ui, fontSize: fs(11), fontWeight: 700, letterSpacing: 0.5, color: c.danger, border: `1px solid ${c.danger}`, borderRadius: 3, padding: "1px 6px" }}>
-            LIVE
-          </span>
-        )}
-        <div style={{ flex: 1 }} />
-        <button
-          type="button" data-testid="stream-revert" onClick={onRevert} disabled={!dirty || !onRevert} style={headerButton()}
-          title="Back to the last saved setup: every change not saved yet goes"
-        >
-          Revert
-        </button>
-        <GridSize shown={shown} change={change} />
-        <label style={uiText(12, c.textMuted, { display: "flex", alignItems: "center", gap: 6 })}>
-          Resolution
-          <select
-            data-testid="stream-resolution" value={(live && liveResolution) || shown.resolution} onChange={(e) => change({ resolution: e.target.value })}
-            disabled={live} title={live ? "Set when going live: stop the stream to change it" : undefined}
-            style={{ ...fieldBox(), padding: "4px 6px", opacity: live ? 0.6 : 1 }}
-          >
-            {resolutions.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
-          </select>
-        </label>
-      </div>
+      <PreviewBar
+        still={still} clock={clock} resynced={resynced} serverClock={serverClock} onResync={onResync} busy={busy} live={live}
+        onRevert={onRevert} dirty={dirty} shown={shown} change={change} liveResolution={liveResolution} resolutions={resolutions}
+      />
       <div
         data-testid="stream-preview-grid"
         style={{
@@ -151,7 +102,7 @@ export function StreamPreview({ shown, change, squares, showStatus, live, liveRe
                 drop(i);
               }}
               onDragEnd={() => (setDragging(null), setOver(null))}
-              title={`Square ${i + 1}: ${what(i)}. Click to change it, drag to move it`}
+              title={`Square ${i + 1}: ${squareWhat(squares[i])}. Click to change it, drag to move it`}
               style={{
                 position: "relative", minWidth: 0, minHeight: 0, overflow: "hidden", cursor: "pointer", opacity: dragging === i ? 0.4 : 1,
                 display: alone !== null && alone !== i ? "none" : "flex", ...place,
@@ -192,4 +143,64 @@ export function StreamPreview({ shown, change, squares, showStatus, live, liveRe
       </div>
     </div>
   );
+}
+
+// Above the preview: whether it's in step with the server (and Resync when it isn't), LIVE, Revert, the grid's size and
+// the resolution (set when going live: it can't be changed while live).
+function PreviewBar({ still, clock, resynced, serverClock, onResync, busy, live, onRevert, dirty, shown, change, liveResolution, resolutions }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 8, flexWrap: "wrap" }}>
+      <div style={uiText(14, c.heading, { fontWeight: 600 })}>Preview</div>
+      {/* whether it shows what the server does (or will, going live): only with nothing changed and not saved */}
+      <span
+        data-testid="stream-in-step"
+        title={still ? "The stream is off: slideshows and taking turns hold still until it's turned on" : resynced ? "Back on the server's time of day; what's changed here isn't saved yet, so the stream doesn't show it" : clock !== null ? "Slideshows and taking turns keep the server's time of day, as the stream does" : "Changes not saved yet: the preview plays them on its own time. Resync puts it back on the server's time; Save makes the stream match"}
+        style={uiText(11, still ? c.textMuted : clock !== null ? c.green : c.amber, { border: `1px solid ${still ? c.border : clock !== null ? c.green : c.amber}`, borderRadius: 3, padding: "1px 6px", whiteSpace: "nowrap" })}
+      >
+        {still ? "Stream off: held still" : clock === null ? "Not in step: resync or save to match the server" : resynced ? "In step with the server (changes not saved)" : serverClock.live ? "In step with the stream" : "In step with the server"}
+      </span>
+      {!still && clock === null && onResync && (
+        <button
+          type="button" data-testid="stream-resync" onClick={onResync} disabled={!!busy} style={headerButton()}
+          title="Read the server again (the stream folder too) and put the slideshows and taking turns back on its time, keeping what's changed here"
+        >
+          {busy === "resync" ? "Resyncing…" : "Resync"}
+        </button>
+      )}
+      {live && (
+        <span style={{ ...ui, fontSize: fs(11), fontWeight: 700, letterSpacing: 0.5, color: c.danger, border: `1px solid ${c.danger}`, borderRadius: 3, padding: "1px 6px" }}>
+          LIVE
+        </span>
+      )}
+      <div style={{ flex: 1 }} />
+      <button
+        type="button" data-testid="stream-revert" onClick={onRevert} disabled={!dirty || !onRevert} style={headerButton()}
+        title="Back to the last saved setup: every change not saved yet goes"
+      >
+        Revert
+      </button>
+      <GridSize shown={shown} change={change} />
+      <label style={uiText(12, c.textMuted, { display: "flex", alignItems: "center", gap: 6 })}>
+        Resolution
+        <select
+          data-testid="stream-resolution" value={(live && liveResolution) || shown.resolution} onChange={(e) => change({ resolution: e.target.value })}
+          disabled={live} title={live ? "Set when going live: stop the stream to change it" : undefined}
+          style={{ ...fieldBox(), padding: "4px 6px", opacity: live ? 0.6 : 1 }}
+        >
+          {resolutions.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
+        </select>
+      </label>
+    </div>
+  );
+}
+
+// What's in a square, in a few words (its tooltip).
+function squareWhat(sq) {
+  if (sq?.type === "camera") return sq.label;
+  if (sq?.type === "card") {
+    const cd = sq.cell;
+    const what = cd.slideshow ? `Slideshow “${cd.slideshow}”` : cd.image ? `Picture “${cd.image}”` : "Colour";
+    return cd.text?.trim() ? `${what} with text` : what;
+  }
+  return "Empty";
 }

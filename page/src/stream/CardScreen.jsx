@@ -27,7 +27,7 @@ const clamp = (v, least, most) => Math.round(Math.min(most, Math.max(least, v)) 
 // on the canvas chooses it.
 export function CardScreen({ card, media, streamBackground, streamText = {}, inset = 0, edit = false, onChange, slide = null, clock = null, still = false, layer = null, onLayer = null }) {
   const [el, setEl] = useState(null);
-  const [size, setSize] = useState({ w: 0, h: 0 });
+  const size = useSize(el);
   const [ownShot, setOwnShot] = useState(0);
   // `slide`: { at, playing, go(at) } when the editor goes through a slideshow by hand; else it plays on its own
   // the picture on show: gone through by hand (slide), on the stream's own time (clock, while live), or its own
@@ -37,14 +37,6 @@ export function CardScreen({ card, media, streamBackground, streamText = {}, ins
   const setShot = slide ? (f) => slide.go(f(slide.at)) : setOwnShot;
   const [natural, setNatural] = useState(null); // the picture's own width over height, once loaded
   const drag = useRef(null); // { what: "picture" | "pictureSize" | "text" | "textSize", x, y (where it started), from (the box then) }
-  useEffect(() => {
-    if (!el) return;
-    const measure = () => setSize({ w: el.clientWidth, h: el.clientHeight });
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [el]);
   const show = card.slideshow ? media.slideshows.find((x) => x.name === card.slideshow) : null;
   const count = show?.images.length || 0;
   useEffect(() => {
@@ -100,34 +92,11 @@ export function CardScreen({ card, media, streamBackground, streamText = {}, ins
   const move = (e) => {
     const d = drag.current;
     if (!d || !size.w || !size.h) return;
-    const dx = (e.clientX - d.x) / size.w;
-    const dy = (e.clientY - d.y) / size.h;
-    const px_ = (e.clientX - d.x) / iw; // the picture moves within the part inside the border
-    const py_ = (e.clientY - d.y) / ih;
-    const f = d.from;
-    if (d.li !== null) {
-      const l = layers[d.li];
-      if (!l) return;
-      if (d.what.startsWith("layerSize")) {
-        if (l.type === "text") setLayerBox(d.li, { ...f, size: clamp(f.size + dy, 0.02, 0.6) });
-        else setLayerBox(d.li, { ...f, w: clamp(f.w + dx, 0.05, 1 - f.x), h: clamp(f.h + dy, 0.05, 1 - f.y) });
-      } else if (l.type === "text") setLayerBox(d.li, { ...f, x: clamp(f.x + dx, 0, 1), y: clamp(f.y + dy, 0, 1) });
-      else setLayerBox(d.li, { ...f, x: clamp(f.x + dx, 0, 1 - f.w), y: clamp(f.y + dy, 0, 1 - f.h) });
-      return;
-    }
-    if (d.what === "picture") setPictureBox({ ...f, x: clamp(f.x + px_, 0, 1 - f.w), y: clamp(f.y + py_, 0, 1 - f.h) });
-    else if (d.what === "text") setTextBox({ ...f, x: clamp(f.x + dx, 0, 1), y: clamp(f.y + dy, 0, 1) });
-    else if (d.what === "textSize") setTextBox({ ...f, size: clamp(f.size + dy, 0.02, 0.6) });
-    else {
-      // the box keeps the picture's own shape, so its corner stays on the picture's
-      let w = clamp(f.w + px_, 0.05, 1 - f.x);
-      let h = natural ? (w * iw) / natural / ih : clamp(f.h + py_, 0.05, 1 - f.y);
-      if (h > 1 - f.y) {
-        h = 1 - f.y;
-        if (natural) w = (h * ih * natural) / iw;
-      }
-      setPictureBox({ ...f, w: clamp(w, 0.05, 1 - f.x), h: clamp(h, 0.05, 1 - f.y) });
-    }
+    const to = draggedTo(d, layers, { x: e.clientX - d.x, y: e.clientY - d.y }, size, iw, ih, natural);
+    if (!to) return;
+    if (to.layer !== undefined) setLayerBox(to.layer, to.box);
+    else if (to.picture) setPictureBox(to.picture);
+    else setTextBox(to.text);
   };
   const dragged = useRef(false); // a move just ended: the click that ends it isn't a click on the square
   const end = () => {
@@ -179,46 +148,13 @@ export function CardScreen({ card, media, streamBackground, streamText = {}, ins
           {card.slideshow ? "No pictures in the slideshow yet" : "Picture not in the stream folder"}
         </div>
       ) : null}
-      {layers.map((l, i) => {
-        const chosen = edit && edit !== "quiet" && layer === i;
-        const on = edit && (chosen || hover === `layer:${i}` || drag.current?.li === i);
-        const look = { cursor: edit ? "move" : undefined, outline: on ? `1px ${chosen ? "solid" : "dashed"} ${c.amber}` : undefined, pointerEvents: edit ? "auto" : "none" };
-        const corner = on && (
-          <div
-            data-testid="stream-canvas-layer-size" title="Drag to make it bigger or smaller" onPointerDown={start(`layerSize:${i}`)}
-            style={{ position: "absolute", right: l.type === "text" ? -7 : 0, bottom: l.type === "text" ? -7 : 0, width: 12, height: 12, background: c.amber, border: `1px solid ${fixed.cameraText}`, cursor: "nwse-resize", pointerEvents: "auto" }}
-          />
-        );
-        const hold = { onPointerDown: start(`layer:${i}`), onPointerEnter: () => setHover(`layer:${i}`), onPointerLeave: () => setHover(null), onClick: edit ? (e) => e.stopPropagation() : undefined };
-        if (l.type === "picture") {
-          const b = l.box;
-          return (
-            <div key={i} data-testid="stream-canvas-layer" {...hold}
-              style={{ position: "absolute", left: `${(edge + b.x * iw) / (size.w || 1) * 100}%`, top: `${(edge + b.y * ih) / (size.h || 1) * 100}%`, width: `${(b.w * iw) / (size.w || 1) * 100}%`, height: `${(b.h * ih) / (size.h || 1) * 100}%`, ...look }}>
-              {l.image && media.images.includes(l.image) ? (
-                <img src={streamPictureUrl(l.image)} alt="" draggable={false} style={{ width: "100%", height: "100%", objectFit: "contain", display: "block", pointerEvents: "none" }} />
-              ) : (
-                <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", ...ui, fontSize: fs(10), color: fixed.cameraMessage, border: `1px dashed ${fixed.cameraMessage}`, boxSizing: "border-box" }}>
-                  {l.image ? "Not in the stream folder" : "Choose a picture"}
-                </div>
-              )}
-              {corner}
-            </div>
-          );
-        }
-        const lpx = Math.max(6, size.h * l.box.size);
-        return (
-          <div key={i} data-testid="stream-canvas-layer" {...hold}
-            style={{
-              position: "absolute", left: `${l.box.x * 100}%`, top: `${l.box.y * 100}%`, transform: "translate(-50%, -50%)",
-              color: l.color || streamText.color || "#FFFFFF", fontFamily: fontFamily(l.font || streamText.font), fontSize: lpx, lineHeight: 1.25, textAlign: "center", whiteSpace: "pre",
-              background: l.band ? fixed.cameraBadge : "transparent", padding: l.band ? `0 ${lpx / 5}px` : 0, ...look,
-            }}>
-            {l.text.trim() || " "}
-            {corner}
-          </div>
-        );
-      })}
+      {layers.map((l, i) => (
+        <CardLayer
+          key={i} l={l} i={i} media={media} streamText={streamText} size={size} edge={edge} iw={iw} ih={ih} edit={edit}
+          chosen={edit && edit !== "quiet" && layer === i} on={edit && ((edit !== "quiet" && layer === i) || hover === `layer:${i}` || drag.current?.li === i)}
+          start={start} setHover={setHover}
+        />
+      ))}
       {words && (
         <div
           data-testid="stream-canvas-text" onPointerDown={start("text")} onPointerEnter={() => setHover("text")} onPointerLeave={() => setHover(null)} onClick={edit ? (e) => e.stopPropagation() : undefined}
@@ -234,4 +170,94 @@ export function CardScreen({ card, media, streamBackground, streamText = {}, ins
       )}
     </div>
   );
+}
+
+// One of a card's extra pictures or pieces of text (card.layers, or a blank screen's), placed on its own: a picture
+// fitted into its box inside the border, words centred on their spot. `on`: outlined (chosen, pointed at, or moved),
+// with its corner to drag; `start`, `setHover`: CardScreen's dragging and pointing.
+function CardLayer({ l, i, media, streamText, size, edge, iw, ih, edit, chosen, on, start, setHover }) {
+  const look = { cursor: edit ? "move" : undefined, outline: on ? `1px ${chosen ? "solid" : "dashed"} ${c.amber}` : undefined, pointerEvents: edit ? "auto" : "none" };
+  const corner = on && (
+    <div
+      data-testid="stream-canvas-layer-size" title="Drag to make it bigger or smaller" onPointerDown={start(`layerSize:${i}`)}
+      style={{ position: "absolute", right: l.type === "text" ? -7 : 0, bottom: l.type === "text" ? -7 : 0, width: 12, height: 12, background: c.amber, border: `1px solid ${fixed.cameraText}`, cursor: "nwse-resize", pointerEvents: "auto" }}
+    />
+  );
+  const hold = { onPointerDown: start(`layer:${i}`), onPointerEnter: () => setHover(`layer:${i}`), onPointerLeave: () => setHover(null), onClick: edit ? (e) => e.stopPropagation() : undefined };
+  if (l.type === "picture") {
+    const b = l.box;
+    return (
+      <div key={i} data-testid="stream-canvas-layer" {...hold}
+        style={{ position: "absolute", left: `${(edge + b.x * iw) / (size.w || 1) * 100}%`, top: `${(edge + b.y * ih) / (size.h || 1) * 100}%`, width: `${(b.w * iw) / (size.w || 1) * 100}%`, height: `${(b.h * ih) / (size.h || 1) * 100}%`, ...look }}>
+        {l.image && media.images.includes(l.image) ? (
+          <img src={streamPictureUrl(l.image)} alt="" draggable={false} style={{ width: "100%", height: "100%", objectFit: "contain", display: "block", pointerEvents: "none" }} />
+        ) : (
+          <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", ...ui, fontSize: fs(10), color: fixed.cameraMessage, border: `1px dashed ${fixed.cameraMessage}`, boxSizing: "border-box" }}>
+            {l.image ? "Not in the stream folder" : "Choose a picture"}
+          </div>
+        )}
+        {corner}
+      </div>
+    );
+  }
+  const lpx = Math.max(6, size.h * l.box.size);
+  return (
+    <div key={i} data-testid="stream-canvas-layer" {...hold}
+      style={{
+        position: "absolute", left: `${l.box.x * 100}%`, top: `${l.box.y * 100}%`, transform: "translate(-50%, -50%)",
+        color: l.color || streamText.color || "#FFFFFF", fontFamily: fontFamily(l.font || streamText.font), fontSize: lpx, lineHeight: 1.25, textAlign: "center", whiteSpace: "pre",
+        background: l.band ? fixed.cameraBadge : "transparent", padding: l.band ? `0 ${lpx / 5}px` : 0, ...look,
+      }}>
+      {l.text.trim() || " "}
+      {corner}
+    </div>
+  );
+}
+
+// The square's size in px, kept as it changes (`el`: the square).
+function useSize(el) {
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    if (!el) return;
+    const measure = () => setSize({ w: el.clientWidth, h: el.clientHeight });
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [el]);
+  return size;
+}
+
+// Where a drag (`d`: { what, li, from (the box when it started) }) has moved a box to, `step` px from where it started:
+// { layer: i, box } (an extra picture or piece of text), { picture } or { text }; null for a layer that's gone. A
+// picture moves and grows within the part inside the border (`iw` x `ih` px), keeping its own shape (`natural`, its
+// width over height) as it grows; the rest are parts of the whole square.
+function draggedTo(d, layers, step, size, iw, ih, natural) {
+  const dx = step.x / size.w;
+  const dy = step.y / size.h;
+  const px_ = step.x / iw; // the picture moves within the part inside the border
+  const py_ = step.y / ih;
+  const f = d.from;
+  if (d.li !== null) {
+    const l = layers[d.li];
+    if (!l) return null;
+    let box;
+    if (d.what.startsWith("layerSize")) {
+      if (l.type === "text") box = { ...f, size: clamp(f.size + dy, 0.02, 0.6) };
+      else box = { ...f, w: clamp(f.w + dx, 0.05, 1 - f.x), h: clamp(f.h + dy, 0.05, 1 - f.y) };
+    } else if (l.type === "text") box = { ...f, x: clamp(f.x + dx, 0, 1), y: clamp(f.y + dy, 0, 1) };
+    else box = { ...f, x: clamp(f.x + dx, 0, 1 - f.w), y: clamp(f.y + dy, 0, 1 - f.h) };
+    return { layer: d.li, box };
+  }
+  if (d.what === "picture") return { picture: { ...f, x: clamp(f.x + px_, 0, 1 - f.w), y: clamp(f.y + py_, 0, 1 - f.h) } };
+  if (d.what === "text") return { text: { ...f, x: clamp(f.x + dx, 0, 1), y: clamp(f.y + dy, 0, 1) } };
+  if (d.what === "textSize") return { text: { ...f, size: clamp(f.size + dy, 0.02, 0.6) } };
+  // the box keeps the picture's own shape, so its corner stays on the picture's
+  let w = clamp(f.w + px_, 0.05, 1 - f.x);
+  let h = natural ? (w * iw) / natural / ih : clamp(f.h + py_, 0.05, 1 - f.y);
+  if (h > 1 - f.y) {
+    h = 1 - f.y;
+    if (natural) w = (h * ih * natural) / iw;
+  }
+  return { picture: { ...f, w: clamp(w, 0.05, 1 - f.x), h: clamp(h, 0.05, 1 - f.y) } };
 }

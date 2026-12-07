@@ -125,30 +125,7 @@ def command(ffmpeg: str, srcs: list[Source], url: str, look: Look | None = None)
     need_grid = cycle is None or cycle[0] > 0
     frame = Frame.of(look.resolution, cols, rows, look.background, look.border_color)
 
-    args = [ffmpeg, "-hide_banner", "-loglevel", "warning", "-nostdin"]
-    for s in srcs:
-        args += ["-thread_queue_size", str(CAMERA_QUEUE), *s.input_args]
-    if look.music:  # fed as it plays: the music, or silence
-        args += ["-thread_queue_size", str(MUSIC_QUEUE), *music.INPUT, "-i", "pipe:0"]
-    else:
-        args += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
-    inputs = [n + 1]  # the next input's number: each picture shown is an input of its own, read once a second
-
-    def picture(path: str) -> int:
-        args.extend(["-loop", "1", "-framerate", "1", "-i", path])
-        inputs[0] += 1
-        return inputs[0] - 1
-
-    lists = []  # the slideshows read as one input each (their lists cover a day: then the command ends and starts again)
-
-    def slideshow(frames: list, seconds: int) -> int:
-        # (each in this picture's own folder: the screens may be shared with other layouts, their lists never are)
-        path = slides.playlist(frames, seconds, look.clock, os.path.join(look.lists_dir or os.path.dirname(frames[0]), f"list-{len(lists)}.txt"))
-        args.extend(["-f", "concat", "-safe", "0", "-i", path])
-        lists.append(path)
-        inputs[0] += 1
-        return inputs[0] - 1
-
+    inputs = _Inputs(ffmpeg, srcs, look)
     own = _cameras_own(cells, look)
     stream_words = _stream_words(look)
     parts = []
@@ -157,14 +134,7 @@ def command(ffmpeg: str, srcs: list[Source], url: str, look: Look | None = None)
         outs = ([f"[g{i}]"] if need_grid else []) + ([f"[s{i}]"] if cycle else [])
         parts.append(f"[{i}:v]{base}" + (f",split=2{''.join(outs)}" if len(outs) == 2 else outs[0]))
     if need_grid:
-        for c, cell in enumerate(cells):
-            if cell and cell[0] == "camera":
-                parts.append(_camera_square(c, cell[1], own.get(cell[1], stream_words), frame, look.status_files, look.font, look.color))
-            elif cell and cell[0] == "card":
-                parts.append(card_square(c, cell[1], frame, picture, clock=look.clock, font=look.font, color=look.color, slideshow=slideshow))
-            else:
-                parts.append(f"{frame.plain()},{frame.border}[c{c}]")
-        parts.append(_laid_out(len(cells), cols, frame))
+        parts += _grid_parts(cells, cols, frame, look, inputs, lambda i: own.get(i, stream_words))
     video = "[grid]"
     if cycle is not None:
         parts += _turns(n, need_grid, frame, look.status_files, lambda i: own.get(i, stream_words), look.font, look.color)
@@ -172,10 +142,65 @@ def command(ffmpeg: str, srcs: list[Source], url: str, look: Look | None = None)
     if look.turns_file:  # the timetable moves the switches of taking turns
         parts.append(f"{video}sendcmd=f={filter_path(look.turns_file)}[timed]")
         video = "[timed]"
-    kbps = frame.kbps
-    args += ["-filter_complex", ";".join(parts), "-map", video, "-map", f"{n}:a"]
-    args += compress_args(look.encoder, kbps)
-    if look.turns_file or lists:  # the timetable and the slideshows' lists cover a day
+    args = inputs.args + ["-filter_complex", ";".join(parts), "-map", video, "-map", f"{n}:a"]
+    return args + _output_args(look, frame.kbps, bool(inputs.lists), url)
+
+
+class _Inputs:
+    """The command's inputs, in order: the cameras, the sound (Farmhand's music player's, fed as it plays, or
+    silence), then each picture a card shows (read once a second) and each slideshow (one input each, its list
+    covering a day), numbered as they're added. `args`: the command so far."""
+
+    def __init__(self, ffmpeg: str, srcs: list[Source], look: Look):
+        self.look = look
+        self.args = [ffmpeg, "-hide_banner", "-loglevel", "warning", "-nostdin"]
+        for s in srcs:
+            self.args += ["-thread_queue_size", str(CAMERA_QUEUE), *s.input_args]
+        if look.music:  # fed as it plays: the music, or silence
+            self.args += ["-thread_queue_size", str(MUSIC_QUEUE), *music.INPUT, "-i", "pipe:0"]
+        else:
+            self.args += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+        self.next = len(srcs) + 1  # the next input's number
+        self.lists: list[str] = []  # the slideshows' lists (they cover a day: then the command ends and starts again)
+
+    def picture(self, path: str) -> int:
+        """A picture shown, as an input of its own read once a second: its number."""
+        self.args.extend(["-loop", "1", "-framerate", "1", "-i", path])
+        self.next += 1
+        return self.next - 1
+
+    def slideshow(self, frames: list, seconds: int) -> int:
+        """A slideshow made ready (each screen one picture, `seconds` each), as one input: its number."""
+        # (each in this picture's own folder: the screens may be shared with other layouts, their lists never are)
+        path = slides.playlist(frames, seconds, self.look.clock,
+                               os.path.join(self.look.lists_dir or os.path.dirname(frames[0]), f"list-{len(self.lists)}.txt"))
+        self.args.extend(["-f", "concat", "-safe", "0", "-i", path])
+        self.lists.append(path)
+        self.next += 1
+        return self.next - 1
+
+
+def _grid_parts(cells: list, cols: int, frame: Frame, look: Look, inputs: _Inputs, words_of) -> list[str]:
+    """The grid's squares, each ending in [c<n>] (a camera's, a card's, or an empty one the background colour, each
+    with its border), then laid out into [grid]. `words_of(i)`: camera i's words."""
+    parts = []
+    for c, cell in enumerate(cells):
+        if cell and cell[0] == "camera":
+            parts.append(_camera_square(c, cell[1], words_of(cell[1]), frame, look.status_files, look.font, look.color))
+        elif cell and cell[0] == "card":
+            parts.append(card_square(c, cell[1], frame, inputs.picture, clock=look.clock, font=look.font, color=look.color,
+                                     slideshow=inputs.slideshow))
+        else:
+            parts.append(f"{frame.plain()},{frame.border}[c{c}]")
+    parts.append(_laid_out(len(cells), cols, frame))
+    return parts
+
+
+def _output_args(look: Look, kbps: int, slideshows: bool, url: str) -> list[str]:
+    """How the picture is compressed and where it goes: to the relay as MPEG-TS (its times carried on from
+    look.relay_offset), or as FLV to `url`; ended after a day when a timetable or a slideshow's list covers one."""
+    args = compress_args(look.encoder, kbps)
+    if look.turns_file or slideshows:  # the timetable and the slideshows' lists cover a day
         args += ["-t", str(TURNS_FOR)]
     if look.relay_offset is not None:
         args += ["-output_ts_offset", f"{look.relay_offset:.3f}", "-f", "mpegts", "pipe:1"]
