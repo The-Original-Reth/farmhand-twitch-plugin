@@ -47,6 +47,6 @@ class Frame:
         w, h = self.width, self.height
         return f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x{self.back},setsar=1"
 
-    def plain(self, colour: str | None = None) -> str:
-        """A square of one colour (RRGGBB; None: the stream's), as a source filter."""
-        return f"color=c=0x{colour or self.back}:s={self.tw}x{self.th}:r={FPS},setsar=1"
+    def plain(self, colour: str | None = None, rate: int = FPS) -> str:
+        """A square of one colour (RRGGBB; None: the stream's), as a source filter, `rate` frames a second."""
+        return f"color=c=0x{colour or self.back}:s={self.tw}x{self.th}:r={rate},setsar=1"

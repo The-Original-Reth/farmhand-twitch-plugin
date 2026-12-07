@@ -49,8 +49,10 @@ def test_the_squares_of_the_grid():
     cmd = live_stream.command("ffmpeg", srcs, "rtmps://x/", look)
     graph = _graph(cmd)
     assert "/s/elves.png" in cmd and cmd[cmd.index("/s/elves.png") - 2] == "1"  # read once a second, not 15 times
-    assert "color=c=0x000033:s=426x360:r=15,setsar=1[c0b]" in graph  # the card on the stream's colour
-    assert "[3:v]scale=420:354:force_original_aspect_ratio=decrease,setsar=1,fps=15[c0i0];[c0b][c0i0]overlay=(W-w)/2:(H-h)/2[c0o0]" in graph
+    assert "color=c=0x000033:s=426x360:r=1,setsar=1[c0b]" in graph  # the card on the stream's colour, once a second
+    assert "[3:v]scale=420:354:force_original_aspect_ratio=decrease,setsar=1[c0i0];[c0b][c0i0]overlay=(W-w)/2:(H-h)/2[c0o0]" in graph
+    # made the stream's rate only once it is finished, so the copies share the one picture
+    assert "[c0o0]drawbox=x=0:y=0:w=iw:h=ih:color=0xFF0000:t=3,format=yuv420p,fps=15[c0]" in graph
     assert "color=c=0x000033:s=426x360:r=15" in graph and "pad=426:360:(ow-iw)/2:(oh-ih)/2:color=0x000033" in graph  # empty, round cameras
     assert graph.count("drawbox=x=0:y=0:w=iw:h=ih:color=0xFF0000:t=3") == 6  # every square has its border
     assert "[c0][c1][c2][c3][c4][c5]xstack=inputs=6:layout=0_0|426_0|852_0|0_360|426_360|852_360:fill=0x000033" in graph
@@ -89,7 +91,10 @@ def test_cards_in_the_picture():
     cmd = live_stream.command("ffmpeg", srcs, "u", live_stream.Look(cols=2, rows=2, cells=cells, resolution="720p"))
     graph = _graph(cmd)
     # words in the middle of their colour, plain; at the foot of a slideshow, on a dark band
-    assert "color=c=0x202060:s=640x360:r=15,setsar=1[c1b]" in graph and "textfile=/s/text-1.txt" in graph
+    assert "color=c=0x202060:s=640x360:r=1,setsar=1[c1b]" in graph and "textfile=/s/text-1.txt" in graph
+    cards = [p for p in graph.split(";") if p.endswith(("[c1]", "[c2]", "[c3]"))]
+    assert len(cards) == 3 and all(p.endswith(",format=yuv420p,fps=15[c" + p[-2] + "]") for p in cards)  # each card made 15 a second last
+    assert graph.count("fps=15") == 4  # (and the camera, nothing else)
     assert "fontcolor=0xFFFF00" in graph and "fontsize=72" in graph
     first, second = graph.split("drawtext=")[1], graph.split("drawtext=")[2]
     assert "x=320-text_w/2:y=180-text_h/2" in first and "box=1" not in first
