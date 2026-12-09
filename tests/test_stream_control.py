@@ -5,6 +5,8 @@ and stops the stream through /api/stream-control.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from streamer import config, store, stream_control, stream_media
@@ -291,3 +293,28 @@ def test_copying_runs_on_its_own_and_never_holds_up_the_asking(api, controlled, 
 def downloads_missing(farmhand) -> bool:
     """Not every file the design names has been asked for yet."""
     return not downloads(farmhand)
+
+
+def test_a_stream_folder_that_couldnt_be_read_is_read_again_by_itself(plugin, monkeypatch):
+    """Started while the NAS was away, the stream folder was read as empty (with why). That isn't kept: after
+    FAILED_FOR it's read again, so the music and pictures come back without a Scan (and at once with one)."""
+    now = [1000.0]
+    monkeypatch.setattr(stream_media, "_clock", lambda: now[0])
+    media = Path(config.settings.media_dir)
+    away = media.with_name("media-away")
+    media.rename(away)
+    first = stream_media.media(plugin)
+    assert first["error"] and first["music"] == []
+
+    away.rename(media)
+    (media / "music").mkdir(parents=True, exist_ok=True)
+    (media / "music" / "beat.mp3").write_bytes(b"ID3")
+    assert stream_media.media(plugin)["music"] == []  # (not read on every look)
+    now[0] += stream_media.FAILED_FOR + 1
+    again = stream_media.media(plugin)
+    assert again["error"] is None and again["music"] == ["beat.mp3"]
+
+    (media / "music" / "drums.mp3").write_bytes(b"ID3")
+    now[0] += stream_media.FAILED_FOR + 1
+    assert stream_media.media(plugin)["music"] == ["beat.mp3"]  # a folder read well is kept until Scan
+    assert stream_media.media(plugin, scan=True)["music"] == ["beat.mp3", "drums.mp3"]

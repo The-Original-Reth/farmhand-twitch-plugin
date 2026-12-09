@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 from . import save_location, storage
@@ -138,7 +139,11 @@ def add_blank(db: Store, name: str) -> str:
 # What was last found in the stream folder, and which folder that was. It's read again only when asked (Scan folder),
 # after a change made through Farmhand, or when the folder is another one; never just because the page looked again,
 # so a folder on the NAS isn't read every few seconds.
-_found: tuple[str, dict] | None = None
+_found: tuple[str, dict, float] | None = None
+# A read that couldn't use the folder (the NAS away: nothing in it seen) is kept only this long, seconds, then the folder
+# is read again, so pictures and music come back by themselves once it's there again, without a Scan.
+FAILED_FOR = 30.0
+_clock = time.monotonic  # (tests move it on)
 
 
 def forget() -> None:
@@ -154,9 +159,9 @@ def media(db: Store, scan: bool = False) -> dict:
     what's in the stream folder, as last found (read now when `scan`, or the first time)."""
     global _found
     which = str(_root())
-    if not scan and _found and _found[0] == which:
+    if not scan and _found and _found[0] == which and (not _found[1]["error"] or _clock() - _found[2] < FAILED_FOR):
         return _found[1]
-    _found = (which, _read(db))
+    _found = (which, _read(db), _clock())
     return _found[1]
 
 
